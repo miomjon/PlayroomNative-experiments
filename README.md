@@ -1,4 +1,4 @@
-# PlayroomNative — Astro's Playroom (PPSA01325) on Windows with AnyKyty
+# PlayroomNative — Astro's Playroom (PPSA01325) on Windows with AnyKyty - with DLSS support added (DLSS and DLSS Frame Generation)
 
 <a href="https://recomplauncher.com/game/playroomnative"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 <a href="https://recompstore.com/dev/kakaoxi"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recompstore.com/assets/press/verified-light.svg"><img alt="Verified developer on RecompStore" src="https://recompstore.com/assets/press/verified-dark.svg" height="48"></picture></a>
@@ -107,11 +107,17 @@ refuses a zip that contains game files or folder names of the machine that built
 | Group | Settings |
 |---|---|
 | Game | dump folder, Convert / Update |
-| Graphics | resolution (follow the display, 1080p, 1440p, 4K or any `WIDTHxHEIGHT`), window / fullscreen / borderless, frame-rate limit, VSync, upscaling (FSR 1, CMAA2, sharpening), HDR, stretch |
+| Graphics | resolution (follow the display, 1080p, 1440p, 4K or any `WIDTHxHEIGHT`), window / fullscreen / borderless, frame-rate limit, VSync, upscale type, DLSS mode, Frame Generation, output filter (FSR 1, CMAA2, sharpening), HDR, stretch |
 | Controls | mouse camera speed, touchpad swipe with the mouse (free cursor, or a held key), vibration strength, motion with the mouse (with its strength) or any controller, microphone |
 | Advanced | game language, performance overlay, shader-compiling mode, GPU, frame-time recording, "Compiling shaders" notice on/off |
 
 Buttons: **Play**, **Saves**, **Logs**. Command line and every option: [BUILD.md](BUILD.md#launcher-playroomnativeexe).
+
+**Upscale type** defaults to **Game Original (TAA)**. Choose **DLSS** to select Quality, Balanced, Performance, or Ultra Performance. **Resolution** still controls the output size and **Output filter** retains the existing presentation filters.
+
+DLSS requires an NVIDIA RTX GPU and `nvngx_dlss.dll`. Put the DLL in `runtime\dlss` beside the launcher, or set `KYTY_DLSS_FOLDER` to its folder. The first Play in each DLSS mode prepares and caches a matching executable. All modes use the same save folder.
+
+**Frame Generation** defaults to **Off** and can be selected independently of the upscaler. Its 2× through 6× settings request an output frame multiplier. Higher multipliers depend on the GPU and installed driver. The log shows the multiplier in use. Frame Generation uses the compatible NVIDIA Streamline runtime in `runtime\streamline` or the folder set in `PLAYROOM_STREAMLINE_DIR`.
 
 ## Controls
 
@@ -152,11 +158,11 @@ On top of a pinned AnyKyty, this project adds:
 |---|---|
 | Repository | <https://github.com/simnJS/AnyPS5> |
 | Branch | `AnyKyty` |
-| Commit used | [`2b1505e40844cffa9227dfed2f42317069fa1ee6`](https://github.com/simnJS/AnyPS5/commit/2b1505e40844cffa9227dfed2f42317069fa1ee6) (2026-11-29; releases before v0.1.3 used `978fc506c8`) |
+| Commit used | [`334040173f`](https://github.com/simnJS/AnyPS5/commit/334040173fef0325fb709057b67420898caf360d) |
 | License | GPL-2.0 |
 | What it combines | the [AnyPS5](https://github.com/boykopovar/AnyPS5) relinker and system libraries, and the Kyty graphics core ([KytyPS5](https://github.com/KytyPS5/KytyPS5)) in pipelined threads |
 
-The AnyKyty source is used as published plus the small project patches in `Source/anykyty-patches/`, which
+The AnyKyty source is used with the project patches in `Source/anykyty-patches/`, which
 `Tools/build_anykyty.ps1` applies in order and the release package carries in `licenses/anykyty-patches/`:
 
 | Patch | Change |
@@ -165,6 +171,9 @@ The AnyKyty source is used as published plus the small project patches in `Sourc
 | `0002-stick-gyro.patch` | `ANYPS5_STICK_GYRO=1`: on a controller without motion sensors, Back held with the right stick moved turns the motion sensor (`ANYPS5_STICK_GYRO_SPEED` rad/s at full tilt, default 3) instead of the camera. Back alone still presses the touchpad. |
 | `0003-mouse-gyro-scale-touch-key.patch` | `ANYPS5_MOUSE_GYRO_SCALE` scales the mouse tilt (launcher: **Strength**, default 0.5). `ANYPS5_MOUSE_TOUCH_KEY` (a key such as `Left Alt`, or `Mouse X1` / `Mouse X2`) held with the mouse captured puts a finger on the touchpad and moves it with the mouse instead of the camera (`ANYPS5_MOUSE_TOUCH_SPEED` touchpad units per count, default 2). |
 | `0004-trigger-state-without-dualsense.patch` | Without a DualSense trigger report (DualShock 4, Xbox and other pads, keyboard), the adaptive-trigger state the game asks for (`scePadGetTriggerEffectState`) is worked out from the trigger's travel and the effect the game set, instead of always "off". Fixes the minigun on R2 that aimed but never fired. |
+| `0005-playroom-dlss.patch` | DLSS Super Resolution and a native-resolution HUD, including the Options map. |
+| `0006-playroom-frame-generation.patch` | Optional Streamline Frame Generation with hardware-checked multipliers. |
+| `0007-windows-resource-compiler.patch` | MinGW resource compilation works in Windows paths with spaces. |
 
 The build also maps source paths to relative ones (`-ffile-prefix-map`) so the binaries carry no build-machine folder
 names.
@@ -213,8 +222,7 @@ The goal is a complete, polished unofficial PC port, not only a technical demons
 1. ~~One-step install, settings launcher, release package, automatic release builds~~ (v0.1.2–v0.2.1).
 2. ~~RecompLauncher listing~~ ([game page](https://recomplauncher.com/game/playroomnative)).
 3. **Stability and native performance**: shorter world-load freezes, fewer stutters at 4K / 60 fps.
-4. **Upscaling and frame generation**: AMD FSR (MIT license) first, then NVIDIA DLSS and Reflex where their licenses
-   allow it alongside GPL-2.0 code.
+4. **Upscaling and frame generation**: test more display modes, scenes, and GPU configurations.
 
 [AstroHybrid](https://github.com/imnotsharingmyname/pcportastrobot) (Astro Bot, built on the same AnyPS5 + Kyty
 approach) shows what such a port can offer. It is used as an architectural reference only: it has no license, so none
@@ -227,7 +235,7 @@ of its code is copied here.
 | `install.ps1`, `install.bat` | one-step install from source: tools, dump detection, AnyKyty build, fonts, conversion, launcher, shortcut |
 | `Source/launcher/` | `PlayroomNative.exe`: settings window, `--play`, `--prepare` (`PlayroomNative.cs`), conversion with the prebuilt runtime (`Prepare.cs`), C# port of `unwrap_self.py` / `prepare_eboot.py` (`SelfUnwrap.cs`) |
 | `Source/package/` | `recomplauncher.json` and license texts for the release package |
-| `Source/patches/PPSA01325.toml` | game patches ([PATCHES.md](PATCHES.md)) |
+| `Source/patches/` | game compatibility patches and DLSS scene-size profiles ([PATCHES.md](PATCHES.md)) |
 | `Source/input/anyps5-input.PPSA01325.ini` | PC-style keyboard and mouse profile |
 | `.github/workflows/release.yml` | builds the release package for every tag and attaches it to a draft release |
 | `Tools/build_anykyty.ps1` | fetch (pinned) and build AnyKyty with WinLibs GCC + LLVM |

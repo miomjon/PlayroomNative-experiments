@@ -79,9 +79,48 @@
       "defaults": { "presentMode": "Mailbox" }
     },
     {
+      "id": "upscaleType",
+      "label": "Upscale type",
+      "help": "Use the game's original temporal antialiasing or NVIDIA DLSS Super Resolution.",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Game Original (TAA)", "set": { "upscaleType": "original" } },
+        { "label": "DLSS", "set": { "upscaleType": "dlss" } }
+      ],
+      "defaults": { "upscaleType": "original" }
+    },
+    {
+      "id": "dlssMode",
+      "label": "DLSS mode",
+      "help": "Changes the scene render resolution with DLSS selected.",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Quality", "set": { "dlssMode": "quality" } },
+        { "label": "Balanced", "set": { "dlssMode": "balanced" } },
+        { "label": "Performance", "set": { "dlssMode": "performance" } },
+        { "label": "Ultra Performance", "set": { "dlssMode": "ultra-performance" } }
+      ],
+      "defaults": { "dlssMode": "quality" }
+    },
+    {
+      "id": "frameGeneration",
+      "label": "Frame Generation",
+      "help": "Higher multipliers depend on the GPU and installed driver. The log shows the multiplier in use.",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Off", "set": { "frameGeneration": "off" } },
+        { "label": "2×", "set": { "frameGeneration": "2x" } },
+        { "label": "3×", "set": { "frameGeneration": "3x" } },
+        { "label": "4×", "set": { "frameGeneration": "4x" } },
+        { "label": "5×", "set": { "frameGeneration": "5x" } },
+        { "label": "6×", "set": { "frameGeneration": "6x" } }
+      ],
+      "defaults": { "frameGeneration": "off" }
+    },
+    {
       "id": "upscale",
-      "label": "Upscaling",
-      "help": "Applies when the window is larger than the game's image.",
+      "label": "Output filter",
+      "help": "Presentation filter for when the window is larger than the game's image.",
       "group": "Graphics",
       "choices": [
         { "label": "Off", "set": { "upscale": "off" } },

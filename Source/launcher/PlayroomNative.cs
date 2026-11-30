@@ -38,6 +38,9 @@ namespace PlayroomNative
             new[] { "window", "windowed" },          // windowed | fullscreen | borderless -> ANYPS5_FULLSCREEN
             new[] { "fpsLimit", "0" },               // 0 (none) | 30 | 60 | ...     -> ANYPS5_FPS_LIMIT
             new[] { "presentMode", "Mailbox" },      // Mailbox | Fifo (VSync) | Immediate -> KYTY_PRESENT_MODE
+            new[] { "upscaleType", "original" },
+            new[] { "dlssMode", "quality" },
+            new[] { "frameGeneration", "off" },
             new[] { "upscale", "off" },              // off | fsr | cmaa2 | rcas     -> ANYPS5_UPSCALE
             new[] { "hdr", "0" },                    // 0 | 1                        -> KYTY_HDR
             new[] { "stretch", "0" },                // 0 | 1                        -> KYTY_STRETCH
@@ -78,10 +81,57 @@ namespace PlayroomNative
             }
         }
 
+        public Settings(Settings source)
+        {
+            Path = source.Path;
+            foreach (var pair in source.Values) Values.Add(pair.Key, pair.Value);
+        }
+
         public string this[string key]
         {
             get { string value; return Values.TryGetValue(key, out value) ? value : ""; }
             set { Values[key] = value ?? ""; }
+        }
+
+        public string UpscaleType
+        {
+            get { return string.Equals(this["upscaleType"].Trim(), "dlss", StringComparison.OrdinalIgnoreCase) ? "dlss" : "original"; }
+        }
+
+        public string DlssMode
+        {
+            get
+            {
+                var mode = this["dlssMode"].Trim().ToLowerInvariant();
+                switch (mode)
+                {
+                    case "balanced":
+                    case "performance":
+                    case "ultra-performance":
+                        return mode;
+                    default:
+                        return "quality";
+                }
+            }
+        }
+
+        public string FrameGeneration
+        {
+            get
+            {
+                var mode = this["frameGeneration"].Trim().ToLowerInvariant();
+                switch (mode)
+                {
+                    case "2x":
+                    case "3x":
+                    case "4x":
+                    case "5x":
+                    case "6x":
+                        return mode;
+                    default:
+                        return "off";
+                }
+            }
         }
 
         public void Save()
@@ -173,6 +223,9 @@ namespace PlayroomNative
             var present = settings["presentMode"].Trim();
             foreach (var mode in new[] { "Mailbox", "Fifo", "Immediate" })
                 if (string.Equals(present, mode, StringComparison.OrdinalIgnoreCase)) env["KYTY_PRESENT_MODE"] = mode;
+            env["PLAYROOM_UPSCALE"] = settings.UpscaleType;
+            if (settings.UpscaleType == "dlss") env["PLAYROOM_DLSS_MODE"] = settings.DlssMode;
+            env["PLAYROOM_FRAME_GENERATION"] = settings.FrameGeneration;
             var upscale = settings["upscale"].Trim().ToLowerInvariant();
             if (upscale == "fsr" || upscale == "cmaa2" || upscale == "rcas") env["ANYPS5_UPSCALE"] = upscale;
             if (settings["hdr"] == "1") env["KYTY_HDR"] = "1";
@@ -235,9 +288,12 @@ namespace PlayroomNative
             ApplyInputProfile(settings);
             string telemetryDir;
             var env = Environment(settings, out telemetryDir);
+            if (settings.UpscaleType == "dlss") env["KYTY_DLSS_FOLDER"] = DlssProfiles.ModelDirectory();
+            if (settings.FrameGeneration != "off") env["PLAYROOM_STREAMLINE_DIR"] = DlssProfiles.FrameGenerationDirectory();
+            var executable = DlssProfiles.Executable(settings);
             if (telemetryDir != null) Directory.CreateDirectory(telemetryDir);
             var log = System.IO.Path.Combine(telemetryDir ?? LogDir, telemetryDir != null ? "run.log" : "anykyty_run.log");
-            var info = new ProcessStartInfo("cmd.exe", "/d /s /c \"\"" + Exe + "\" > \"" + log + "\" 2>&1\"");
+            var info = new ProcessStartInfo("cmd.exe", "/d /s /c \"\"" + executable + "\" > \"" + log + "\" 2>&1\"");
             info.WorkingDirectory = GameDir;
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
@@ -381,7 +437,9 @@ namespace PlayroomNative
         readonly TextBox dumpBox = new TextBox();
         readonly Label status = new Label();
         readonly ComboBox resolution = new ComboBox(), window = new ComboBox(), fps = new ComboBox(), present = new ComboBox(),
-            upscale = new ComboBox(), pipelines = new ComboBox(), language = new ComboBox(), overlay = new ComboBox(), microphone = new ComboBox(), touchKey = new ComboBox();
+            upscaleType = new ComboBox(), dlssMode = new ComboBox(), frameGeneration = new ComboBox(),
+            outputFilter = new ComboBox(), pipelines = new ComboBox(), language = new ComboBox(),
+            overlay = new ComboBox(), microphone = new ComboBox(), touchKey = new ComboBox();
         readonly CheckBox hdr = new CheckBox(), stretch = new CheckBox(), touchpad = new CheckBox(), record = new CheckBox(),
             compileNotice = new CheckBox(), mouseGyro = new CheckBox(), stickGyro = new CheckBox();
         readonly NumericUpDown sensitivity = new NumericUpDown(), rumble = new NumericUpDown(), gyroScale = new NumericUpDown();
@@ -395,7 +453,14 @@ namespace PlayroomNative
         static readonly string[][] Windows = { new[] { "windowed", "Windowed" }, new[] { "fullscreen", "Fullscreen" }, new[] { "borderless", "Borderless window" } };
         static readonly string[][] FpsLimits = { new[] { "0", "No limit (about 60)" }, new[] { "60", "60 FPS" }, new[] { "30", "30 FPS (steadiest)" } };
         static readonly string[][] PresentModes = { new[] { "Mailbox", "Off (low latency, default)" }, new[] { "Fifo", "On (waits for the display)" }, new[] { "Immediate", "Off (may tear)" } };
-        static readonly string[][] Upscalers = { new[] { "off", "Off" }, new[] { "fsr", "AMD FSR 1 + sharpening" }, new[] { "cmaa2", "CMAA2 anti-aliasing" }, new[] { "rcas", "Sharpening only" } };
+        static readonly string[][] UpscaleTypes = { new[] { "original", "Game Original (TAA)" }, new[] { "dlss", "DLSS" } };
+        static readonly string[][] DlssModes = {
+            new[] { "quality", "Quality" }, new[] { "balanced", "Balanced" }, new[] { "performance", "Performance" },
+            new[] { "ultra-performance", "Ultra Performance" } };
+        static readonly string[][] FrameGenerationModes = {
+            new[] { "off", "Off" }, new[] { "2x", "2×" }, new[] { "3x", "3×" }, new[] { "4x", "4×" },
+            new[] { "5x", "5×" }, new[] { "6x", "6×" } };
+        static readonly string[][] OutputFilters = { new[] { "off", "Off" }, new[] { "fsr", "AMD FSR 1 + sharpening" }, new[] { "cmaa2", "CMAA2 anti-aliasing" }, new[] { "rcas", "Sharpening only" } };
         static readonly string[][] PipelineModes = { new[] { "default", "Default" }, new[] { "2", "Fewer stutters on a first run" }, new[] { "0", "Always wait (no missing objects)" } };
         static readonly string[][] Languages = {
             new[] { "auto", "Follow Windows" }, new[] { "1", "English (US)" }, new[] { "18", "English (UK)" }, new[] { "5", "Italian" },
@@ -441,14 +506,23 @@ namespace PlayroomNative
             convert.Click += delegate { Convert(); };
             gameBox.Controls.Add(convert);
 
-            var graphics = Group("Graphics", ref y, 200);
+            var graphics = Group("Graphics", ref y, 290);
             int row = 24;
             AddChoice(graphics, "Resolution", resolution, Resolutions, "resolution", ref row, true,
                 "Output resolution reported to the game. 2560x1440 or more makes the game render at 4K. Type WIDTHxHEIGHT for another size.");
             AddChoice(graphics, "Window", window, Windows, "window", ref row, false, "F11 switches fullscreen while the game runs.");
             AddChoice(graphics, "Frame rate limit", fps, FpsLimits, "fpsLimit", ref row, false, "The game speed follows real time at any frame rate.");
             AddChoice(graphics, "VSync", present, PresentModes, "presentMode", ref row, false, "On removes tearing and adds a little input delay.");
-            AddChoice(graphics, "Upscaling", upscale, Upscalers, "upscale", ref row, false, "Applies when the window is larger than the game's image.");
+            AddChoice(graphics, "Upscale type", upscaleType, UpscaleTypes, "upscaleType", ref row, false,
+                "Use the original temporal antialiasing or NVIDIA DLSS Super Resolution.");
+            AddChoice(graphics, "DLSS mode", dlssMode, DlssModes, "dlssMode", ref row, false,
+                "Changes the scene render resolution with DLSS selected.");
+            dlssMode.Enabled = ChoiceValue(upscaleType) == "dlss";
+            upscaleType.SelectedIndexChanged += delegate { dlssMode.Enabled = ChoiceValue(upscaleType) == "dlss"; };
+            AddChoice(graphics, "Frame Generation", frameGeneration, FrameGenerationModes, "frameGeneration", ref row, false,
+                "Higher multipliers depend on the GPU and installed driver. The log shows the multiplier in use.");
+            AddChoice(graphics, "Output filter", outputFilter, OutputFilters, "upscale", ref row, false,
+                "Presentation filter for when the window is larger than the game's image.");
             hdr.Text = "HDR output (when the display supports it)";
             hdr.SetBounds(12, row, 270, 22);
             hdr.Checked = settings["hdr"] == "1";
@@ -541,7 +615,13 @@ namespace PlayroomNative
             AddButton("Logs", 260, y + 10, delegate { OpenFolder(Game.LogDir); });
             AddButton("Save", 350, y + 10, delegate { Collect(); SaveSettings(); });
             AddButton("Close", 448, y + 10, delegate { Close(); });
-            ClientSize = new Size(560, y + 56);   // fits the groups above, at any DPI scale
+            var desiredSize = new Size(560, y + 56);
+            var availableHeight = Screen.FromPoint(Cursor.Position).WorkingArea.Height;
+            var nonClientHeight = SizeFromClientSize(desiredSize).Height - desiredSize.Height;
+            AutoScroll = true;
+            var clientHeight = Math.Min(desiredSize.Height, availableHeight - nonClientHeight);
+            var scrollWidth = clientHeight < desiredSize.Height ? SystemInformation.VerticalScrollBarWidth : 0;
+            ClientSize = new Size(desiredSize.Width + scrollWidth, clientHeight);
             AcceptButton = play;
             FormClosing += delegate { Collect(); SaveSettings(); };
             RefreshStatus();
@@ -577,7 +657,7 @@ namespace PlayroomNative
             box.SetBounds(160, row, 250, 23);
             box.DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList;
             foreach (var choice in choices) box.Items.Add(choice[1]);
-            var current = settings[key];
+            var current = settings[key].Trim();
             int selected = -1;
             for (int index = 0; index < choices.Length; ++index)
                 if (string.Equals(choices[index][0], current, StringComparison.OrdinalIgnoreCase)) selected = index;
@@ -612,7 +692,10 @@ namespace PlayroomNative
             settings["window"] = ChoiceValue(window);
             settings["fpsLimit"] = ChoiceValue(fps);
             settings["presentMode"] = ChoiceValue(present);
-            settings["upscale"] = ChoiceValue(upscale);
+            settings["upscaleType"] = ChoiceValue(upscaleType);
+            settings["dlssMode"] = ChoiceValue(dlssMode);
+            settings["frameGeneration"] = ChoiceValue(frameGeneration);
+            settings["upscale"] = ChoiceValue(outputFilter);
             settings["hdr"] = hdr.Checked ? "1" : "0";
             settings["stretch"] = stretch.Checked ? "1" : "0";
             settings["mouseSensitivity"] = sensitivity.Value.ToString("0.0", CultureInfo.InvariantCulture);
@@ -739,25 +822,37 @@ namespace PlayroomNative
         {
             Collect();
             SaveSettings();
-            Process process;
-            try { process = Game.Start(settings); }
-            catch (Exception error) { MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            var launchSettings = new Settings(settings);
             play.Enabled = convert.Enabled = false;
-            play.Text = "Running...";
-            WindowState = FormWindowState.Minimized;
+            play.Text = "Starting...";
             new Thread(() =>
             {
-                process.WaitForExit();
-                var code = process.ExitCode;
+                string message;
+                try
+                {
+                    using (var process = Game.Start(launchSettings))
+                    {
+                        if (IsDisposed) return;
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            play.Text = "Running...";
+                            WindowState = FormWindowState.Minimized;
+                        });
+                        process.WaitForExit();
+                        message = Game.ExitMessage(process.ExitCode);
+                        if (message != null) message += "\r\nThe log is in the Logs folder.";
+                    }
+                }
+                catch (Exception error) { message = error.Message; }
+                if (IsDisposed) return;
                 BeginInvoke((MethodInvoker)delegate
                 {
                     play.Text = "Play";
                     convert.Enabled = true;
                     RefreshStatus();
                     WindowState = FormWindowState.Normal;
-                    var message = Game.ExitMessage(code);
                     if (message != null)
-                        MessageBox.Show(this, message + "\r\nThe log is in the Logs folder (anykyty_run.log).", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 });
             }) { IsBackground = true }.Start();
         }

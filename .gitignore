@@ -24,6 +24,7 @@ anyps5-report.json
 
 # --- Build trees, third-party clones, toolchains, logs ---
 Build/
+runtime/
 Cache/
 Logs/
 References/

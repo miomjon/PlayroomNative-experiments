@@ -135,8 +135,10 @@ namespace PlayroomNative
         // report(fraction, text) prints one "progress" line; log(text) any other line. Returns 0 when it worked.
         public static int Run(string dump, Action<double, string> report, Action<string> log)
         {
+            FileStream conversionLock = null;
             try
             {
+                conversionLock = OpenConversionLock();
                 report(0.02, "Checking your dump");
                 var source = DumpSource.Find(dump);
                 if (source.Files == null)
@@ -154,47 +156,22 @@ namespace PlayroomNative
 
                 report(0.05, "Unwrapping eboot.bin");
                 var eboot = Path.Combine(work, "eboot.elf");
-                log("wrote eboot.elf, " + SelfUnwrap.Unwrap(Path.Combine(files, "eboot.bin"), eboot) + " bytes");
+                log("wrote eboot.elf, " + UnwrapOrCopyElf(Path.Combine(files, "eboot.bin"), eboot) + " bytes");
                 report(0.15, "Unwrapping the game's bundled modules");
                 foreach (var old in Directory.GetFiles(Path.Combine(work, "sce_module"), "*.prx")) File.Delete(old);
                 var modules = Path.Combine(files, "sce_module");
                 if (Directory.Exists(modules))
                     foreach (var prx in Directory.GetFiles(modules, "*.prx"))
-                        log("wrote " + Path.GetFileName(prx) + ", " + SelfUnwrap.Unwrap(prx, Path.Combine(work, "sce_module", Path.GetFileName(prx))) + " bytes");
+                        log("wrote " + Path.GetFileName(prx) + ", " + UnwrapOrCopyElf(prx, Path.Combine(work, "sce_module", Path.GetFileName(prx))) + " bytes");
                 report(0.20, "Preparing the game code for the patches");
                 log(SelfUnwrap.PrepareEboot(eboot));
 
                 report(0.25, "Relinking the game for Windows (a few minutes)");
-                var relink = new ProcessStartInfo(Path.Combine(RuntimeDir, "relinker.exe"),
-                    "--windows --registry --patches \"" + Path.Combine(RuntimeDir, "patches", "PPSA01325.toml") + "\" --to-intel \"" + eboot + "\" \"" + Game.Exe + "\"");
-                relink.UseShellExecute = false;
-                relink.RedirectStandardOutput = true;
-                relink.RedirectStandardError = true;
-                relink.CreateNoWindow = true;
                 Directory.CreateDirectory(Game.LogDir);
-                using (var relinkLog = new StreamWriter(Path.Combine(Game.LogDir, "relink_anykyty.log"), false))
-                using (var process = Process.Start(relink))
-                {
-                    var gate = new object();
-                    DataReceivedEventHandler sink = (sender, e) =>
-                    {
-                        if (e.Data == null) return;
-                        lock (gate)
-                        {
-                            relinkLog.WriteLine(e.Data);
-                            if (e.Data.StartsWith("Patch:") || e.Data.StartsWith("error") || e.Data.Contains("FAIL")) log(e.Data);
-                        }
-                    };
-                    process.OutputDataReceived += sink;
-                    process.ErrorDataReceived += sink;
-                    process.BeginOutputReadLine();
-                    process.BeginErrorReadLine();
-                    var started = DateTime.Now;
-                    while (!process.WaitForExit(15000))
-                        report(Math.Min(0.75, 0.25 + (DateTime.Now - started).TotalSeconds / 600), "Relinking the game for Windows (a few minutes)");
-                    process.WaitForExit();
-                    if (process.ExitCode != 0) { log("The relinker stopped with code " + process.ExitCode + "; see Logs\\relink_anykyty.log."); return 1; }
-                }
+                RelinkGame(Path.Combine(RuntimeDir, "relinker.exe"), eboot,
+                    Path.Combine(RuntimeDir, "patches", "PPSA01325.toml"), Game.Exe,
+                    Path.Combine(Game.LogDir, "relink_anykyty.log"), log,
+                    seconds => report(Math.Min(0.75, 0.25 + seconds / 600), "Relinking the game for Windows (a few minutes)"));
 
                 report(0.80, "Copying the system libraries");
                 int copied = 0;
@@ -244,6 +221,69 @@ namespace PlayroomNative
             }
             catch (RefusedException error) { log("Your dump was refused: " + error.Message); return 1; }
             catch (Exception error) { log("The conversion failed: " + error.Message); return 1; }
+            finally { if (conversionLock != null) conversionLock.Dispose(); }
+        }
+
+        public static FileStream OpenConversionLock()
+        {
+            var build = Path.Combine(Game.Root, "Build");
+            Directory.CreateDirectory(build);
+            try { return File.Open(Path.Combine(build, "conversion.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException error)
+            {
+                if ((error.HResult & 0xffff) != 32) throw;
+                throw new InvalidOperationException("Another launcher is preparing this game. Wait for it to finish and try again.", error);
+            }
+        }
+
+        static long UnwrapOrCopyElf(string input, string output)
+        {
+            using (var stream = File.OpenRead(input))
+            {
+                if (stream.ReadByte() == 0x7f && stream.ReadByte() == 'E' && stream.ReadByte() == 'L' && stream.ReadByte() == 'F')
+                {
+                    File.Copy(input, output, true);
+                    return stream.Length;
+                }
+            }
+            return SelfUnwrap.Unwrap(input, output);
+        }
+
+        public static void RelinkGame(string relinker, string eboot, string patches, string output, string logPath,
+            Action<string> log, Action<double> report)
+        {
+            var relink = new ProcessStartInfo(relinker,
+                "--windows --registry --patches \"" + patches + "\" --to-intel \"" + eboot + "\" \"" + output + "\"");
+            relink.UseShellExecute = false;
+            relink.RedirectStandardOutput = true;
+            relink.RedirectStandardError = true;
+            relink.CreateNoWindow = true;
+            relink.EnvironmentVariables["PATH"] = Path.Combine(RuntimeDir, "libs") + Path.PathSeparator +
+                Path.Combine(Game.GameDir, "libs") + Path.PathSeparator + relink.EnvironmentVariables["PATH"];
+            using (var relinkLog = new StreamWriter(logPath, false))
+            using (var process = Process.Start(relink))
+            {
+                var gate = new object();
+                DataReceivedEventHandler sink = (sender, e) =>
+                {
+                    if (e.Data == null) return;
+                    lock (gate)
+                    {
+                        relinkLog.WriteLine(e.Data);
+                        if (log != null && (e.Data.StartsWith("Patch:") || e.Data.StartsWith("error") || e.Data.Contains("FAIL"))) log(e.Data);
+                    }
+                };
+                process.OutputDataReceived += sink;
+                process.ErrorDataReceived += sink;
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                var started = Stopwatch.StartNew();
+                while (!process.WaitForExit(15000))
+                    if (report != null) report(started.Elapsed.TotalSeconds);
+                process.WaitForExit();
+                if (process.ExitCode != 0)
+                    throw new InvalidOperationException("The relinker stopped with code " + process.ExitCode + ". See " + logPath);
+            }
         }
 
         static bool IsLink(string path) { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }

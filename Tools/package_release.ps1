@@ -27,12 +27,9 @@ foreach ($need in "$B\core\relinker\relinker.exe", "$B\core\libs\libs\libkernel.
 $commit = (& git -C $Src rev-parse HEAD).Trim()
 $own = (& git -C $Root rev-parse HEAD).Trim()
 # The AnyKyty checkout may differ from the pinned commit only by the project's patches (Source\anykyty-patches).
+. (Join-Path $PSScriptRoot 'anykyty_patches.ps1')
 $patches = @(Get-ChildItem "$Root\Source\anykyty-patches\*.patch" -ErrorAction SilentlyContinue | Sort-Object Name)
-$patched = @($patches | ForEach-Object { Select-String -Path $_.FullName -Pattern '^\+\+\+ b/(.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() } })
-$changed = @(& git -C $Src diff --name-only HEAD)
-$stray = @($changed | Where-Object { $_ -notin $patched })
-if ($stray) { $stray; throw 'the AnyKyty checkout has changes that are not in Source\anykyty-patches: the package must match the pinned commit and those patches' }
-if (@($patched | Where-Object { $_ -notin $changed })) { throw 'an AnyKyty patch is not applied: build AnyKyty first (Tools\build_anykyty.ps1)' }
+Sync-AnyKytyPatches -Source $Src -Patches $patches -Verify
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "$Root\Tools\build_launcher.ps1" | Out-Host
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
@@ -45,6 +42,7 @@ Copy-Item "$B\zarextract.exe" "$stage\runtime\"   # reads dumps packed as .zar (
 Get-ChildItem "$B\core\libs\libs" -File | Where-Object { $_.Extension -in '.prx', '.dll' } | Copy-Item -Destination "$stage\runtime\libs\"
 foreach ($d in 'libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll') { Copy-Item "$Root\Tools\toolchains\winlibs\mingw64\bin\$d" "$stage\runtime\libs\" }
 Copy-Item "$Root\Source\patches\PPSA01325.toml" "$stage\runtime\patches\"
+Copy-Item "$Root\Source\patches\PPSA01325-dlss-*.toml" "$stage\runtime\patches\"
 Copy-Item "$Root\Source\input\anyps5-input.PPSA01325.ini" "$stage\runtime\input\"
 powershell -NoProfile -ExecutionPolicy Bypass -File "$Root\Tools\get_fonts.ps1" -Destination "$stage\runtime\fonts" | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'font download failed' }

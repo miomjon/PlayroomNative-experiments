@@ -7,16 +7,18 @@
   -Setup              clone the pinned AnyKyty commit with its submodules into References\simnJS_AnyKyty
   -DownloadToolchain  download WinLibs GCC 15.2.0 UCRT r7 and LLVM 21.1.8 (the versions AnyKyty's CI uses)
                       into Tools\toolchains, verifying the SHA-256 digests below
+  -StreamlineSdk     path to the NVIDIA Streamline 2.14.1 SDK headers for Frame Generation
   The FFmpeg static libraries that AnyKyty's build expects (KytyPS5/ext-ffmpeg-core release 9ac4cfd195f1,
   built by its GitHub Actions) are downloaded once and verified before configuring.
   Output: Build\anykyty\core\relinker\relinker.exe and Build\anykyty\core\libs\libs\*.prx
 #>
-param([int]$Jobs = [Environment]::ProcessorCount, [switch]$Setup, [switch]$DownloadToolchain, [switch]$Clean)
+param([int]$Jobs = [Environment]::ProcessorCount, [switch]$Setup, [switch]$DownloadToolchain, [switch]$Clean,
+      [string]$StreamlineSdk)
 $ErrorActionPreference = 'Continue'
 $Root = Split-Path -Parent $PSScriptRoot
 
 $AnyKytyUrl = 'https://github.com/simnJS/AnyPS5.git'
-$AnyKytyCommit = '2b1505e40844cffa9227dfed2f42317069fa1ee6'   # branch AnyKyty, 2026-11-29
+$AnyKytyCommit = '334040173fef0325fb709057b67420898caf360d'   # branch AnyKyty, 2026-11-30
 $WinLibsUrl = 'https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip'
 $WinLibsSha = 'cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815'
 $LlvmUrl = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz'
@@ -27,6 +29,23 @@ $FfmpegSha = 'e4be9938b321da5f53e248d8ae947c984390e09d0f59fb6855644a972126e26b'
 $Src = "$Root\References\simnJS_AnyKyty"
 $B = "$Root\Build\anykyty"
 $TC = "$Root\Tools\toolchains"
+
+$streamlineFlags = '-DANYPS5_STREAMLINE_PROBE=OFF'
+if ($StreamlineSdk) {
+    $sdk = (Resolve-Path -LiteralPath $StreamlineSdk -ErrorAction Stop).Path
+    foreach ($header in 'sl.h', 'sl_dlss_g.h', 'sl_version.h') {
+        if (-not (Test-Path -LiteralPath (Join-Path $sdk "include/$header") -PathType Leaf)) {
+            throw "Streamline SDK header missing: include/$header"
+        }
+    }
+    $versionHeader = Get-Content -LiteralPath (Join-Path $sdk 'include/sl_version.h') -Raw
+    if ($versionHeader -notmatch '(?m)^#define SL_VERSION_MAJOR\s+2\s*$' -or
+        $versionHeader -notmatch '(?m)^#define SL_VERSION_MINOR\s+14\s*$' -or
+        $versionHeader -notmatch '(?m)^#define SL_VERSION_PATCH\s+1\s*$') {
+        throw 'Frame Generation requires Streamline SDK 2.14.1.'
+    }
+    $streamlineFlags = '-DANYPS5_STREAMLINE_PROBE=ON "-DANYPS5_STREAMLINE_SDK:PATH=' + ($sdk -replace '\\', '/') + '"'
+}
 
 function Get-Verified([string]$Url, [string]$Path, [string]$Sha) {
     if (-not (Test-Path $Path)) {
@@ -50,24 +69,9 @@ if (-not (Test-Path "$Src\CMakeLists.txt")) { throw "AnyKyty source missing: run
 $head = (& git -C $Src rev-parse HEAD)
 if ($head -ne $AnyKytyCommit) { Write-Warning "AnyKyty checkout is $head, the tested commit is $AnyKytyCommit" }
 
-# Project changes to AnyKyty (Source\anykyty-patches\*.patch). The files they touch are reset to the pinned commit and
-# the whole series is applied again in order, so later patches may build on earlier ones. Files no patch touches are
-# left alone; an unchanged series rewrites identical content, which only rebuilds those files.
+. (Join-Path $PSScriptRoot 'anykyty_patches.ps1')
 $patches = @(Get-ChildItem "$Root\Source\anykyty-patches\*.patch" -ErrorAction SilentlyContinue | Sort-Object Name)
-if ($patches.Count) {
-    # @(): with a single file the result must stay an array, or splatting it passes one argument per character.
-    $touched = @($patches | ForEach-Object { Select-String -Path $_.FullName -Pattern '^\+\+\+ b/(.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() } } | Sort-Object -Unique)
-    $before = @{}; foreach ($t in $touched) { if (Test-Path "$Src\$t") { $before[$t] = (Get-FileHash "$Src\$t").Hash } }
-    & git -C $Src checkout -q HEAD @touched   # no '--': PowerShell 5.1 drops it when calling native programs
-    if ($LASTEXITCODE -ne 0) { throw 'cannot reset the files touched by the AnyKyty patches' }
-    foreach ($patch in $patches) {
-        & git -C $Src apply --ignore-whitespace $patch.FullName
-        if ($LASTEXITCODE -ne 0) { throw "AnyKyty patch failed: $($patch.Name)" }
-        "patch applied: $($patch.Name)"
-    }
-    # Keep the timestamps of files whose content did not change, so an unchanged series does not trigger a rebuild.
-    foreach ($t in $touched) { if ($before[$t] -and (Get-FileHash "$Src\$t").Hash -ne $before[$t]) { "changed: $t" } }
-}
+Sync-AnyKytyPatches -Source $Src -Patches $patches
 
 if ($DownloadToolchain) {
     $dl = "$TC\dl"
@@ -102,7 +106,14 @@ $log = "$Root\Logs\anykyty_build.log"
 # The compiler writes source file names into the binaries (assert messages, __FILE__, lambda names). Map the build
 # folder to a relative path, so released binaries do not carry the builder's own folder names.
 $rootFwd = ($Root -replace '\\', '/').TrimEnd('/')
-$prefixMap = "-ffile-prefix-map=$rootFwd/= -ffile-prefix-map=$($Root.TrimEnd('\'))\="
+$prefixMapFlags = @("-ffile-prefix-map=$rootFwd/=", "-ffile-prefix-map=$($Root.TrimEnd('\'))\=")
+$prefixMap = ($prefixMapFlags | ForEach-Object { '"' + $_ + '"' }) -join ' '
+$prefixCache = Join-Path $B 'PlayroomNativeFlags.cmake'
+[IO.File]::WriteAllText($prefixCache, @"
+set(CMAKE_C_FLAGS [=[$prefixMap]=] CACHE STRING "C compiler flags" FORCE)
+set(CMAKE_CXX_FLAGS [=[$prefixMap]=] CACHE STRING "C++ compiler flags" FORCE)
+set(CMAKE_RC_FLAGS "--preprocessor=gcc.exe --preprocessor-arg=-E --preprocessor-arg=-xc-header --preprocessor-arg=-DRC_INVOKED" CACHE STRING "Resource compiler flags" FORCE)
+"@)
 # The Kyty core is a separate CMake project (ExternalProject, built with clang) that does not receive CMAKE_*_FLAGS:
 # CFLAGS/CXXFLAGS reach it, but only when ExternalProject configures it, so a Kyty build made without them is removed
 # (its folder and its step stamps) and configured again from the start.
@@ -117,7 +128,7 @@ if ($kytyStale) {
     if (Test-Path "$B\kyty_gpu-prefix") { Remove-Item -Recurse -Force "$B\kyty_gpu-prefix" }
     'Kyty core build removed: it is configured again with the file-prefix map'
 }
-& cmd.exe /d /c "cmake -S `"$Src`" -B `"$B`" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ `"-DCMAKE_C_FLAGS=$prefixMap`" `"-DCMAKE_CXX_FLAGS=$prefixMap`" -DANYPS5_KYTY_JOBS=$Jobs -DPython3_EXECUTABLE=`"$Python`" > `"$log`" 2>&1"
+& cmd.exe /d /c "cmake -C `"$prefixCache`" -S `"$Src`" -B `"$B`" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANYPS5_KYTY_JOBS=$Jobs -DPython3_EXECUTABLE=`"$Python`" $streamlineFlags > `"$log`" 2>&1"
 "configure exit=$LASTEXITCODE"
 if ($LASTEXITCODE -ne 0) { Get-Content $log | Select-String -Pattern 'error|Error' | Select-Object -Last 15 | ForEach-Object Line; exit 1 }
 # libpsl's table generator writes the absolute path of its suffix list into the generated header (used only to look
@@ -137,7 +148,7 @@ if ($LASTEXITCODE -ne 0) { Get-Content $log | Select-String -Pattern 'error:|FAI
 
 # zarextract.exe (Source\zar): reads eboot.bin, sce_module\ and sce_sys\ from a dump packed as .zar, with AnyKyty's own
 # ZArchive and zstd libraries. Linked statically, so it needs no DLL beside it.
-& g++ -std=c++20 -O2 -static $prefixMap.Split(' ') -I "$Src\3rdparty\ZArchive\include" "$Root\Source\zar\zarextract.cpp" `
+& g++ -std=c++20 -O2 -static @prefixMapFlags -I "$Src\3rdparty\ZArchive\include" "$Root\Source\zar\zarextract.cpp" `
     "$B\libzarchive.a" "$B\3rdparty\zstd\lib\libzstd.a" -o "$B\zarextract.exe" 2>&1 | Select-Object -Last 10
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$B\zarextract.exe")) { 'zarextract build failed'; exit 1 }
 "zarextract: $B\zarextract.exe"

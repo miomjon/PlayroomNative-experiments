@@ -68,11 +68,22 @@ powershell -File Tools\build_anykyty.ps1 -Setup -DownloadToolchain
 ```
 
 - `-Setup` clones AnyKyty (<https://github.com/simnJS/AnyPS5>, branch `AnyKyty`) at the pinned commit
-  `2b1505e40844cffa9227dfed2f42317069fa1ee6` into `References\simnJS_AnyKyty`, with its submodules.
+  `334040173fef0325fb709057b67420898caf360d` into `References\simnJS_AnyKyty`, with its submodules.
+- Build applies the runtime patches under `Source\anykyty-patches` in filename order.
 - The script also downloads the FFmpeg static libraries AnyKyty's build expects
   (`ffmpeg-mingw-x64.zip` from [KytyPS5/ext-ffmpeg-core](https://github.com/KytyPS5/ext-ffmpeg-core/releases/tag/9ac4cfd195f1),
   built by that repository's GitHub Actions) and checks its SHA-256 before use.
 - Later builds: `powershell -File Tools\build_anykyty.ps1`. Log: `Logs\anykyty_build.log`.
+
+### Frame Generation build
+
+Extract [NVIDIA Streamline SDK 2.14.1](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.1) and pass its root directory, which contains `include\sl.h`, to the build script.
+
+```powershell
+powershell -File Tools\build_anykyty.ps1 -Setup -DownloadToolchain -StreamlineSdk 'C:\SDKs\Streamline-2.14.1'
+```
+
+For a local Frame Generation test, place the matching signed Windows x64 production DLLs in `runtime\streamline` next to the launcher. The runtime uses `sl.interposer.dll`, `sl.common.dll`, `sl.dlss_g.dll`, `sl.pcl.dll`, `sl.reflex.dll`, `nvngx_dlssg.dll`, and `NvLowLatencyVk.dll`. The usual build works without SDK headers. The source and package scripts exclude the NVIDIA runtime DLLs.
 
 ## 3. Convert the game
 
@@ -119,11 +130,26 @@ Tools\play_anykyty.bat
 
 `PlayroomNative.exe` (built by `install.ps1`, or by `Toolsuild_launcher.ps1` with the C# compiler that ships with
 Windows) is a small settings window: dump folder and Convert / Update, resolution, window mode, frame-rate limit,
-VSync, upscaling (FSR 1, CMAA2, sharpening), HDR, mouse speed, touchpad swipe, vibration, game language, performance
+VSync, upscale type, DLSS mode, Frame Generation, output filter (FSR 1, CMAA2, sharpening), HDR, mouse speed, touchpad swipe, vibration, game language, performance
 overlay, shader-compiling mode, GPU choice and frame-time recording, plus Play, Saves and Logs. The settings are kept
 in `PlayroomNative.settings.json` beside it, a flat JSON file you can also edit by hand; each one becomes an
 AnyKyty environment variable (see AnyKyty's [settings](https://github.com/simnJS/AnyPS5/blob/AnyKyty/docs/user/ANYKYTY.md#settings)),
 and values it does not recognise are ignored rather than passed on.
+
+The launcher stores `upscaleType` as `original` or `dlss` and passes it to the game as `PLAYROOM_UPSCALE`.
+When DLSS is selected, it also passes `dlssMode` as `PLAYROOM_DLSS_MODE` (`quality`, `balanced`, `performance`, or `ultra-performance`).
+Existing settings files default to the game's original TAA and the Quality DLSS mode. The existing `resolution` and `upscale` keys continue to control output resolution and the presentation filter respectively.
+
+The launcher passes `frameGeneration` as `PLAYROOM_FRAME_GENERATION` (`off`, `2x`, `3x`, `4x`, `5x`, or `6x`). It defaults to Off and works independently of the upscaler. The runtime checks the supported multiplier and logs the one in use. Put a compatible NVIDIA Streamline runtime in `runtime\streamline` or set `PLAYROOM_STREAMLINE_DIR` to its folder. [NVIDIA's Streamline capability definitions](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.1/include/sl_dlss_g.h#L158-L164)
+
+The DLSS modes use checked patches for both of the game's scene-size branches. The first launch in a mode relinks the already prepared game executable and stores it beside the original in `Output\anykyty`. The launcher refreshes the cached variant when conversion inputs, the relinker, or patches change. It uses `nvngx_dlss.dll` from `runtime\dlss` or the folder set in `KYTY_DLSS_FOLDER`.
+
+| DLSS mode | UHD game branch scene size | HD game branch scene size |
+|---|---|---|
+| Quality | 2560 × 1440 | 1280 × 720 |
+| Balanced | 2224 × 1252 | 1112 × 626 |
+| Performance | 1920 × 1080 | 960 × 540 |
+| Ultra Performance | 1280 × 720 | 640 × 360 |
 
 | Command | Effect |
 |---|---|
